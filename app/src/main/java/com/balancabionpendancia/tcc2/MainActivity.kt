@@ -1,5 +1,7 @@
 package com.balancabionpendancia.tcc2
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.health.connect.client.HealthConnectClient
@@ -32,11 +34,14 @@ class MainActivity : AppCompatActivity() {
             PermissionController.createRequestPermissionResultContract()
         ) { grantedPermissions ->
 
-            if (grantedPermissions.containsAll(permissions)) {
+            if (grantedPermissions.contains(
+                    HealthPermission.getReadPermission(WeightRecord::class)
+                )
+            ) {
                 lerDadosHealthConnect()
             } else {
                 binding.tvStatus.text =
-                    "Permissões negadas.\nAutorize o acesso ao peso e gordura corporal no Health Connect."
+                    "Permissão de peso negada.\n\nAbra o Health Connect e permita o acesso ao peso para o app TCC2."
             }
         }
 
@@ -46,48 +51,70 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        verificarDisponibilidadeHealthConnect()
+        iniciarHealthConnect()
 
         binding.btnLerDados.setOnClickListener {
-            verificarPermissoes()
+            verificarPermissoesELer()
         }
+
+        /*
+        Caso você tenha um botão no XML para abrir o Health Connect,
+        crie um botão com id btnAbrirHealthConnect e descomente:
+
+        binding.btnAbrirHealthConnect.setOnClickListener {
+            abrirConfiguracoesHealthConnect()
+        }
+        */
     }
 
-    private fun verificarDisponibilidadeHealthConnect() {
+    private fun iniciarHealthConnect() {
         val status = HealthConnectClient.getSdkStatus(this)
 
         when (status) {
             HealthConnectClient.SDK_AVAILABLE -> {
                 healthConnectClient = HealthConnectClient.getOrCreate(this)
-                binding.tvStatus.text = "Health Connect disponível. Clique para ler os dados."
-            }
 
-            HealthConnectClient.SDK_UNAVAILABLE -> {
                 binding.tvStatus.text =
-                    "Health Connect não está disponível neste aparelho."
-                binding.btnLerDados.isEnabled = false
+                    "Health Connect disponível.\nClique em Sincronizar Dados."
+
+                binding.btnLerDados.isEnabled = true
             }
 
             HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> {
                 binding.tvStatus.text =
                     "Health Connect precisa ser instalado ou atualizado."
+
+                binding.btnLerDados.isEnabled = false
+
+                abrirPlayStoreHealthConnect()
+            }
+
+            HealthConnectClient.SDK_UNAVAILABLE -> {
+                binding.tvStatus.text =
+                    "Health Connect não está disponível neste aparelho."
+
                 binding.btnLerDados.isEnabled = false
             }
 
             else -> {
-                binding.tvStatus.text = "Status desconhecido do Health Connect."
+                binding.tvStatus.text =
+                    "Não foi possível verificar o Health Connect."
+
                 binding.btnLerDados.isEnabled = false
             }
         }
     }
 
-    private fun verificarPermissoes() {
+    private fun verificarPermissoesELer() {
         lifecycleScope.launch {
             try {
                 val permissoesConcedidas =
                     healthConnectClient.permissionController.getGrantedPermissions()
 
-                if (permissoesConcedidas.containsAll(permissions)) {
+                val permissaoPeso =
+                    HealthPermission.getReadPermission(WeightRecord::class)
+
+                if (permissoesConcedidas.contains(permissaoPeso)) {
                     lerDadosHealthConnect()
                 } else {
                     requestPermissionLauncher.launch(permissions)
@@ -100,12 +127,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun lerDadosHealthConnect()  {
+    private fun lerDadosHealthConnect() {
         lifecycleScope.launch {
             try {
                 binding.tvStatus.text = "Lendo dados do Health Connect..."
 
                 val dataFinal = Instant.now()
+
                 val dataInicial = dataFinal.minus(365, ChronoUnit.DAYS)
 
                 val filtroTempo = TimeRangeFilter.between(
@@ -120,30 +148,52 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
 
-                val respostaGordura = healthConnectClient.readRecords(
-                    ReadRecordsRequest(
-                        recordType = BodyFatRecord::class,
-                        timeRangeFilter = filtroTempo
-                    )
-                )
+                val ultimoPeso = respostaPeso.records.maxByOrNull {
+                    it.time
+                }
 
-                val ultimoPeso = respostaPeso.records.maxByOrNull { it.time }
-                val ultimaGordura = respostaGordura.records.maxByOrNull { it.time }
+                var ultimaGordura: BodyFatRecord? = null
+                var totalGorduras = 0
+                var mensagemGordura = ""
+
+                try {
+                    val respostaGordura = healthConnectClient.readRecords(
+                        ReadRecordsRequest(
+                            recordType = BodyFatRecord::class,
+                            timeRangeFilter = filtroTempo
+                        )
+                    )
+
+                    ultimaGordura = respostaGordura.records.maxByOrNull {
+                        it.time
+                    }
+
+                    totalGorduras = respostaGordura.records.size
+
+                } catch (e: SecurityException) {
+                    mensagemGordura =
+                        "\n\nGordura corporal sem permissão ou não disponível no Health Connect."
+
+                } catch (e: Exception) {
+                    mensagemGordura =
+                        "\n\nNão foi possível ler gordura corporal: ${e.localizedMessage}"
+                }
 
                 atualizarInterface(
                     peso = ultimoPeso,
                     gordura = ultimaGordura,
                     totalPesos = respostaPeso.records.size,
-                    totalGorduras = respostaGordura.records.size
+                    totalGorduras = totalGorduras,
+                    mensagemExtraGordura = mensagemGordura
                 )
 
             } catch (e: SecurityException) {
                 binding.tvStatus.text =
-                    "Erro de permissão.\nVerifique se o acesso foi autorizado no Health Connect."
+                    "Erro de permissão.\n\nO app ainda não tem acesso ao peso no Health Connect."
 
             } catch (e: Exception) {
                 binding.tvStatus.text =
-                    "Erro ao ler dados:\n${e.localizedMessage}"
+                    "Erro ao ler dados do Health Connect:\n${e.localizedMessage}"
             }
         }
     }
@@ -152,45 +202,62 @@ class MainActivity : AppCompatActivity() {
         peso: WeightRecord?,
         gordura: BodyFatRecord?,
         totalPesos: Int,
-        totalGorduras: Int
+        totalGorduras: Int,
+        mensagemExtraGordura: String
     ) {
         val formatadorData = DateTimeFormatter
             .ofPattern("dd/MM/yyyy HH:mm")
             .withZone(ZoneId.systemDefault())
 
-        binding.tvPeso.text = if (peso != null) {
-            "Peso: %.2f kg".format(peso.weight.inKilograms)
-        } else {
-            "Peso: -- kg"
-        }
+        if (peso != null) {
+            binding.tvPeso.text =
+                "Peso: %.2f kg".format(peso.weight.inKilograms)
 
-        binding.tvGordura.text = if (gordura != null) {
-            "Gordura: %.1f %%".format(gordura.percentage.value)
-        } else {
-            "Gordura: -- %"
-        }
-
-        binding.tvDataMedicao.text = when {
-            peso != null -> {
+            binding.tvDataMedicao.text =
                 "Data do peso: ${formatadorData.format(peso.time)}"
-            }
+        } else {
+            binding.tvPeso.text = "Peso: -- kg"
+            binding.tvDataMedicao.text = "Data: --"
+        }
 
-            gordura != null -> {
-                "Data da gordura: ${formatadorData.format(gordura.time)}"
-            }
-
-            else -> {
-                "Data: --"
-            }
+        if (gordura != null) {
+            binding.tvGordura.text =
+                "Gordura corporal: %.1f %%".format(gordura.percentage.value)
+        } else {
+            binding.tvGordura.text =
+                "Gordura corporal: não disponível"
         }
 
         binding.tvStatus.text = when {
-            peso != null || gordura != null -> {
+            peso != null && gordura != null -> {
                 """
                 Dados lidos com sucesso!
 
                 Registros de peso encontrados: $totalPesos
-                Registros de gordura encontrados: $totalGorduras
+                Registros de gordura corporal encontrados: $totalGorduras
+                """.trimIndent()
+            }
+
+            peso != null && gordura == null -> {
+                """
+                Peso lido com sucesso!
+
+                Registros de peso encontrados: $totalPesos
+                Registros de gordura corporal encontrados: $totalGorduras
+
+                Observação:
+                A gordura corporal não foi encontrada no Health Connect.
+                Isso normalmente acontece quando o app da balança não envia esse dado para o Health Connect.
+                $mensagemExtraGordura
+                """.trimIndent()
+            }
+
+            peso == null && gordura != null -> {
+                """
+                Gordura corporal encontrada, mas nenhum peso foi encontrado.
+
+                Registros de peso encontrados: $totalPesos
+                Registros de gordura corporal encontrados: $totalGorduras
                 """.trimIndent()
             }
 
@@ -199,11 +266,39 @@ class MainActivity : AppCompatActivity() {
                 Nenhum dado encontrado no Health Connect.
 
                 Registros de peso encontrados: $totalPesos
-                Registros de gordura encontrados: $totalGorduras
+                Registros de gordura corporal encontrados: $totalGorduras
 
-                Verifique se a balança ou o app da balança está sincronizando com o Health Connect.
+                Verifique:
+                1. Se existe peso cadastrado no Health Connect.
+                2. Se o app TCC2 tem permissão de leitura.
+                3. Se o app da balança está sincronizando com o Health Connect.
+                $mensagemExtraGordura
                 """.trimIndent()
             }
+        }
+    }
+
+    private fun abrirConfiguracoesHealthConnect() {
+        try {
+            val intent = Intent("android.health.connect.action.HEALTH_CONNECT_SETTINGS")
+            startActivity(intent)
+        } catch (e: Exception) {
+            binding.tvStatus.text =
+                "Não foi possível abrir o Health Connect:\n${e.localizedMessage}"
+        }
+    }
+
+    private fun abrirPlayStoreHealthConnect() {
+        try {
+            val uri = Uri.parse("market://details?id=com.google.android.apps.healthdata")
+            val intent = Intent(Intent.ACTION_VIEW, uri)
+            startActivity(intent)
+        } catch (e: Exception) {
+            val uri = Uri.parse(
+                "https://play.google.com/store/apps/details?id=com.google.android.apps.healthdata"
+            )
+            val intent = Intent(Intent.ACTION_VIEW, uri)
+            startActivity(intent)
         }
     }
 }
