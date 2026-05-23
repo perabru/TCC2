@@ -100,7 +100,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun lerDadosHealthConnect() {
+    private fun lerDadosHealthConnect()  {
         lifecycleScope.launch {
             try {
                 binding.tvStatus.text = "Lendo dados do Health Connect..."
